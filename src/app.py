@@ -13,6 +13,16 @@ import requests as http
 
 from shared.health import make_health_blueprint
 from shared.responses import success, error
+from shared import localization as l10n
+
+# Money-bearing fields on a budget record, used to attach localized currency data.
+_BUDGET_MONEY_FIELDS = ["allocatedAmount", "spentAmount", "remainingAmount"]
+
+
+def _localize(record, money_fields):
+    """Attach a localization block resolved from the current request."""
+    locale = l10n.resolve_locale_from_request(request)
+    return l10n.localize_record(record, money_fields, locale)
 
 ACCOUNTING_SERVICE_URL = os.environ.get("ACCOUNTING_SERVICE_URL", "http://accounting-service:3013")
 
@@ -45,7 +55,7 @@ def create_app() -> Flask:
             "status": "active",
         }
         _budgets.append(budget)
-        return success(budget, 201)
+        return success(_localize(budget, _BUDGET_MONEY_FIELDS), 201)
 
     @app.get("/api/finance/budgets")
     def get_all_budgets():
@@ -58,7 +68,7 @@ def create_app() -> Flask:
         budget = next((b for b in _budgets if b["id"] == budget_id), None)
         if not budget:
             return error("BUDGET_NOT_FOUND", f"Budget {budget_id} not found", status_code=404)
-        return success(budget)
+        return success(_localize(budget, _BUDGET_MONEY_FIELDS))
 
     @app.post("/api/finance/budgets/<budget_id>/close")
     def close_budget(budget_id):
@@ -107,11 +117,37 @@ def create_app() -> Flask:
     @app.get("/api/finance/reports")
     def generate_financial_report():
         report_type = request.args.get("type", "summary")
-        return success({
+        report = {
             "reportType": report_type,
             "generatedAt": datetime.utcnow().isoformat() + "Z",
-            "data": {"revenue": 1000000, "expenses": 750000, "profit": 250000},
-        })
+            "revenue": 1000000,
+            "expenses": 750000,
+            "profit": 250000,
+        }
+        localized = _localize(report, ["revenue", "expenses", "profit"])
+        # Preserve the original nested `data` shape for backward compatibility.
+        localized["data"] = {"revenue": 1000000, "expenses": 750000, "profit": 250000}
+        return success(localized)
+
+    # ------------------------------------------------------------------ #
+    # Localization
+    # ------------------------------------------------------------------ #
+    @app.get("/api/localization/locales")
+    def list_locales():
+        return success({"locales": l10n.supported_locales(), "default": l10n.DEFAULT_LOCALE})
+
+    @app.get("/api/localization/currencies")
+    def list_currencies():
+        return success({"currencies": l10n.supported_currencies()})
+
+    @app.get("/api/localization/languages")
+    def list_languages():
+        return success({"languages": l10n.supported_languages()})
+
+    @app.get("/api/localization/resolve")
+    def resolve_locale_endpoint():
+        resolved = l10n.resolve_locale_from_request(request)
+        return success(l10n.locale_info(resolved))
 
     @app.errorhandler(404)
     def not_found(_):
